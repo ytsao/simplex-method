@@ -33,8 +33,8 @@ public:
       this->name = _name;
       this->type = _type;
       this->id = _id;
-      this->lb = lb;
-      this->ub = ub;
+      this->lb = _lb;
+      this->ub = _ub;
     }
 
     std::string get_var_name(){
@@ -44,14 +44,25 @@ public:
     int get_var_id(){
       return this->id;
     }
+
+    char get_type(){
+      return this->type;
+    }
+
+    double get_lb(){
+      return this->lb;
+    }
+
+    double get_ub(){
+      return this->ub;
+    }
 };
 
 class SOPExpression {
-private:
+protected:
     SOPVector coef;
     std::vector<SOPVariables> vars;
 
-protected:
 public:
     SOPExpression() {
     }
@@ -62,11 +73,11 @@ public:
       this->vars.push_back(var);
     }
 
-    void addTerms(const double* coefs, const SOPVariables* vars){
-      int size = sizeof(coef) / sizeof(double);
-      for (int i = 0; i < size; ++i){
+    // Adds the terms coefs[i] * vars[i] for i < count.
+    void addTerms(const double* coefs, const SOPVariables* vars, int count){
+      for (int i = 0; i < count; ++i){
         this->coef.conservativeResize(this->coef.size()+1);
-        this->coef(this->coef.size()-1) = coef[i];
+        this->coef(this->coef.size()-1) = coefs[i];
         this->vars.push_back(vars[i]);
       }
     }
@@ -99,11 +110,6 @@ public:
 };
 
 class SOPObjective : public SOPExpression {
-private:
-    SOPVector coef;
-    std::vector<SOPVariables> vars;
-
-protected:
 public:
     SOPObjective() {
     }
@@ -111,8 +117,6 @@ public:
 
 class SOPRange : public SOPExpression {
 private:
-    SOPVector coef;
-    std::vector<SOPVariables> vars;
     double rhs;
     char direction;
     std::string con_name;
@@ -128,6 +132,19 @@ public:
       this->rhs = _rhs;
       this->direction = _direction;
       this->con_name = _con_name;
+    }
+
+    double get_rhs(){
+      return this->rhs;
+    }
+
+    // 'L' (<=), 'G' (>=) or 'E' (=)
+    char get_direction(){
+      return this->direction;
+    }
+
+    std::string get_name(){
+      return this->con_name;
     }
 };
 

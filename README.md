@@ -30,3 +30,27 @@ cmake ..
 make 
 ./simplex_method
 ```
+
+## Reading MPS and LP files
+`include/SOPParser.hpp` reads the file formats used by MIPLIB, Netlib and the MILP solvers:
+MPS (free and fixed format) and the CPLEX LP format, optionally gzip-compressed (`.mps.gz`, `.lp.gz`, needs zlib).
+```cpp
+#include "SOPParser.hpp"
+#include "SOPModelBuilder.hpp"
+
+SOPProblem problem = SOPReader::read("afiro.mps.gz");  // or .mps, .lp, .lp.gz
+problem.print_summary(std::cout);
+
+SOPModel model;
+SOPModelBuilder::build(problem, model);  // LP relaxation in the form min c^T x, Ax <= b, x >= 0
+```
+`SOPProblem` keeps the whole problem (bounds, ranges, integrality, objective constant) in sparse form.
+`SOPModelBuilder` turns it into the dense `SOPModel` the simplex code uses, so it suits small instances.
+Quadratic terms, SOS, semi-continuous variables and indicator constraints are rejected with an error.
+
+From the command line:
+```cmd
+./simplex problem.mps       # read the file and print its size
+./simplex problem.mps 2     # ... and run the solver on it (1: primal, 2: dual simplex)
+ctest                       # run the parser tests (in the build directory)
+```

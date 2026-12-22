@@ -1,8 +1,45 @@
 #include "include/SOPMatrix.hpp"
 #include "include/SOPModel.hpp"
 #include "include/SOPlpsolver.hpp"
+#include "include/SOPParser.hpp"
+#include "include/SOPModelBuilder.hpp"
 
-int main() {
+// ./simplex problem.mps [algorithm]   (also .lp, .mps.gz, .lp.gz)
+// Reads a problem file and loads its LP relaxation into an SOPModel; with an algorithm number
+// (1 primal, 2 dual simplex, as in SOPlpSolve::solve) it also runs the solver on it.
+static int solve_file(const std::string& path, int algorithm) {
+    SOPProblem problem;
+    try {
+        problem = SOPReader::read(path);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << std::endl;
+        return 1;
+    }
+    problem.print_summary(std::cout);
+    if (problem.num_integer_variables() > 0)
+        std::cout << "note: integrality is ignored (the model holds the LP relaxation)" << std::endl;
+
+    SOPModel model;
+    try {
+        SOPModelBuilder::build(problem, model);
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << std::endl;
+        return 1;
+    }
+    std::cout << "model: " << model.get_num_rows() << " rows x " << model.get_num_cols() << " columns" << std::endl;
+
+    if (algorithm == 0) return 0;
+
+    SOPlpSolve lpsolver;
+    SOPStatus status = lpsolver.solve(model, algorithm);
+    std::cout << "status: " << sop_status_name(status) << " after " << lpsolver.get_iterations() << " iterations" << std::endl;
+    if (status != SOPStatus::Optimal) return 2;
+    std::cout << "objective: " << std::setprecision(10) << model.get_objective_value() + problem.objective_offset << std::endl;
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1) return solve_file(argv[1], argc > 2 ? std::atoi(argv[2]) : 0);
 
 #pragma region Mathematical Programming Modeling
     SOPModel model;
@@ -48,7 +85,8 @@ int main() {
 
 #pragma region solve linear program
     SOPlpSolve lpsolver;
-    lpsolver.solve(model, 2);
+    SOPStatus status = lpsolver.solve(model, 2);
+    std::cout << "status: " << sop_status_name(status) << ", objective: " << model.get_objective_value() << std::endl;
     std::cout << "after solving, rhs: " << model.get_rhs() << std::endl;
     for (int i = 0; i < 2; i++) std::cout << "basic variable index: " << model.get_basic(i).get_var_id() << std::endl;
 #pragma endregion
