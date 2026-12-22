@@ -8,17 +8,17 @@
 // Loads an SOPProblem (e.g. read from an MPS or LP file) into an SOPModel,
 // which works with the dense form
 //
-//     min c^T x   subject to   A x <= b,   x >= 0.
+//     min c^T x   subject to   A x <= b,   lb <= x <= ub.
 //
 // The problem is rewritten into that form:
 //   * a maximization objective is negated (addMax; get_objective_value()
 //     still reports it in the maximization sense);
 //   * a row lhs <= a^T x <= rhs becomes addLe / addGe / addEq, two rows for a
 //     range with two finite, different sides;
-//   * bounds go to create_nonbasic, and SOPModel turns them into rows.
+//   * bounds go to create_nonbasic; SOPModel substitutes variables with
+//     negative, infinite or nonzero lower bounds by nonnegative columns.
 // Integrality is dropped (the LP relaxation is loaded) and so is the objective
-// constant; both stay available in the SOPProblem. Variables with a negative
-// or infinite lower bound cannot be expressed with x >= 0 and are rejected.
+// constant; both stay available in the SOPProblem.
 //
 // The model is dense, so this is meant for small instances.
 class SOPModelBuilder {
@@ -32,7 +32,6 @@ private:
 public:
     // `model` must be freshly constructed. On return the basis is set up
     // (create_basis() has been called) and the model is ready to solve.
-    // Throws std::invalid_argument for a variable with a negative or infinite lower bound.
     static void build(const SOPProblem& problem, SOPModel& model){
       std::vector<SOPVariables> vars;
       vars.reserve(problem.variables.size());

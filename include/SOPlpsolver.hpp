@@ -19,7 +19,8 @@ inline const char* sop_status_name(SOPStatus status){
 }
 
 // Revised primal and dual simplex method (Vanderbei, "Linear Programming:
-// Foundations and Extensions", ch. 6) for  min c^T x,  A x <= b,  x >= 0,
+// Foundations and Extensions", ch. 6) for  min c^T x,  A x <= b,  x >= 0
+// (SOPModel writes variables with other bounds in this form),
 // working on the model's dictionary:
 //   model.get_rhs()    x_B*   values of the basic variables
 //   model.get_header() z_N*   reduced costs of the nonbasic variables

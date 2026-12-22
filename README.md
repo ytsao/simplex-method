@@ -42,7 +42,7 @@ SOPProblem problem = SOPReader::read("afiro.mps.gz");  // or .mps, .lp, .lp.gz
 problem.print_summary(std::cout);
 
 SOPModel model;
-SOPModelBuilder::build(problem, model);  // LP relaxation in the form min c^T x, Ax <= b, x >= 0
+SOPModelBuilder::build(problem, model);  // LP relaxation; variables may have any bounds (free, negative, ...)
 ```
 `SOPProblem` keeps the whole problem (bounds, ranges, integrality, objective constant) in sparse form.
 `SOPModelBuilder` turns it into the dense `SOPModel` the simplex code uses, so it suits small instances.

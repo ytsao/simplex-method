@@ -162,6 +162,76 @@ static void test_expression_helpers(){
   CHECK(range.get_rhs() == 4.0 && range.get_direction() == 'L' && range.get_name() == "c");
 }
 
+static const double INF_UB = INT_MAX;
+static const double INF_LB = -std::numeric_limits<double>::infinity();
+
+// Builds  min/max obj^T x  s.t. rows (coefs . x  sense  rhs),  lb <= x <= ub  and solves it.
+struct TestRow { std::vector<double> coefs; char sense; double rhs; };
+static SOPStatus solve_bounded(bool maximize, const std::vector<double>& obj, const std::vector<double>& lb,
+                               const std::vector<double>& ub, const std::vector<TestRow>& rows, int algorithm,
+                               std::vector<double>* x = nullptr, double* objective = nullptr){
+  SOPModel model;
+  std::vector<SOPVariables> vars;
+  for (std::size_t j = 0; j < obj.size(); ++j)
+    vars.push_back(model.create_nonbasic("x" + std::to_string(j), 'R', (int)j, lb[j], ub[j]));
+  SOPObjective o;
+  for (std::size_t j = 0; j < obj.size(); ++j) o.addTerm(obj[j], vars[j]);
+  if (maximize) model.addMax(o);
+  else model.addMin(o);
+  for (const TestRow& row : rows){
+    SOPExpression e;
+    for (std::size_t j = 0; j < row.coefs.size(); ++j)
+      if (row.coefs[j] != 0) e.addTerm(row.coefs[j], vars[j]);
+    if (row.sense == 'L') model.addLe(e, row.rhs, "r");
+    else if (row.sense == 'G') model.addGe(e, row.rhs, "r");
+    else model.addEq(e, row.rhs, "r");
+  }
+  SOPStatus status = solve(model, algorithm);
+  if (x) *x = model.get_solution();
+  if (objective) *objective = model.get_objective_value();
+  return status;
+}
+
+// Variables with negative, infinite or shifted domains.
+static void test_negative_domains(){
+  for (int algorithm : {1, 2}){
+    std::vector<double> x;
+    double objective;
+
+    // min x with x >= -5
+    CHECK(solve_bounded(false, {1}, {-5}, {INF_UB}, {}, algorithm, &x, &objective) == SOPStatus::Optimal);
+    CHECK(near(x[0], -5.0) && near(objective, -5.0));
+
+    // max x + y,  -5 <= x <= -1,  y >= -3,  x + 2y <= 1  ->  x = -1, y = 1, objective 0
+    CHECK(solve_bounded(true, {1, 1}, {-5, -3}, {-1, INF_UB}, {{{1, 2}, 'L', 1}}, algorithm, &x, &objective) == SOPStatus::Optimal);
+    CHECK(near(x[0], -1.0) && near(x[1], 1.0) && near(objective, 0.0));
+
+    // x <= 4 and no lower bound: max x = 4, min x is unbounded
+    CHECK(solve_bounded(true, {1}, {INF_LB}, {4}, {}, algorithm, &x, &objective) == SOPStatus::Optimal);
+    CHECK(near(x[0], 4.0) && near(objective, 4.0));
+    CHECK(solve_bounded(false, {1}, {INF_LB}, {4}, {}, algorithm) == SOPStatus::Unbounded);
+
+    // free x, -2 <= y <= 3:  min 2x - y,  x + y >= 1,  x - y <= 2  ->  x = -2, y = 3, objective -7
+    CHECK(solve_bounded(false, {2, -1}, {INF_LB, -2}, {INF_UB, 3}, {{{1, 1}, 'G', 1}, {{1, -1}, 'L', 2}}, algorithm, &x, &objective)
+          == SOPStatus::Optimal);
+    CHECK(near(x[0], -2.0) && near(x[1], 3.0) && near(objective, -7.0));
+
+    // free x: max x with x <= 7 as a constraint; min x is unbounded
+    CHECK(solve_bounded(true, {1}, {INF_LB}, {INF_UB}, {{{1}, 'L', 7}}, algorithm, &x, &objective) == SOPStatus::Optimal);
+    CHECK(near(x[0], 7.0));
+    CHECK(solve_bounded(false, {1}, {INF_LB}, {INF_UB}, {{{1}, 'L', 7}}, algorithm) == SOPStatus::Unbounded);
+
+    // free x and y with x + y = -4, x - y = 2  ->  x = -1, y = -3
+    CHECK(solve_bounded(false, {0, 0}, {INF_LB, INF_LB}, {INF_UB, INF_UB}, {{{1, 1}, 'E', -4}, {{1, -1}, 'E', 2}}, algorithm, &x)
+          == SOPStatus::Optimal);
+    CHECK(near(x[0], -1.0) && near(x[1], -3.0));
+
+    // -1 <= x <= 1 cannot satisfy x >= 3; lb > ub is infeasible too
+    CHECK(solve_bounded(false, {1}, {-1}, {1}, {{{1}, 'G', 3}}, algorithm) == SOPStatus::Infeasible);
+    CHECK(solve_bounded(false, {1}, {2}, {1}, {}, algorithm) == SOPStatus::Infeasible);
+  }
+}
+
 int main(){
   test_add_ge();
   test_add_eq();
@@ -169,6 +239,7 @@ int main(){
   test_variable_after_constraint();
   test_bounds();
   test_expression_helpers();
+  test_negative_domains();
 
   std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
   return failures == 0 ? 0 : 1;

@@ -3,6 +3,14 @@
 
 #include "SOPMatrix.hpp"
 
+// The simplex method works on  min c^T y,  A y <= b,  y >= 0.  Variables may
+// have any bounds: create_basis() writes each variable x_j as nonnegative
+// columns y (x_j = shift_j + sum of +-y over its columns):
+//   lb finite:           x = lb + y          (plus the row y <= ub - lb if ub is finite)
+//   lb = -inf, ub finite: x = ub - y
+//   free:                 x = y+ - y-          (two columns)
+// get_solution() and get_objective_value() translate back to the variables.
+// An lb <= -INT_MAX counts as -infinity, an ub >= INT_MAX as +infinity.
 class SOPModel {
 private:
     // A row  sum values[k] * x_ids[k] <= rhs  of the "<=" form the simplex method works on.
@@ -13,7 +21,13 @@ private:
     };
 
     int num_rows = 0;
-    int num_cols = 0;
+    int num_cols = 0;  // columns y; equals num_vars until create_basis()
+    int num_vars = 0;  // variables x created with create_nonbasic
+    std::vector<SOPVariables> variables;           // the variables x, by id
+    std::vector<double> shift;                     // per variable: x_j = shift_j + ...
+    std::vector<std::vector<int>> var_columns;     // per variable: its columns
+    std::vector<double> column_sign;               // per column: +1 or -1
+    SOPVector var_cost;                            // per variable: objective coefficient, as minimized
     std::vector<SOPVariables> nonbasic;
     std::vector<SOPVariables> basic;
     SOPObjective obj;
@@ -27,7 +41,7 @@ private:
     SOPMatrix B;
     SOPMatrix eta;
     int eta_index = -1;     // column of eta that differs from the identity
-    SOPVector cost;         // objective coefficient of each original variable, as minimized
+    SOPVector cost;         // per column: objective coefficient, as minimized
     bool maximize = false;  // the objective was given to addMax: report its value negated
 
     // Adds the row  sign * con <= sign * rhs.
@@ -49,13 +63,29 @@ private:
       return new_con;
     }
 
-    // c[id] = sign * (coefficient of variable id); variables without a term cost 0.
+    // var_cost[id] = sign * (coefficient of variable id); variables without a term cost 0.
     void set_objective(SOPObjective& objective, double sign){
-      int size = this->num_cols;
+      int size = this->num_vars;
       for (int k = 0; k < objective.getSize(); ++k) size = std::max(size, objective.get_var(k).get_var_id() + 1);
-      this->c = SOPVector::Zero(size);
-      for (int k = 0; k < objective.getSize(); ++k) this->c(objective.get_var(k).get_var_id()) += sign * objective.get_coef(k);
+      this->var_cost = SOPVector::Zero(size);
+      for (int k = 0; k < objective.getSize(); ++k) this->var_cost(objective.get_var(k).get_var_id()) += sign * objective.get_coef(k);
+      this->c = this->var_cost;
       this->cost = this->c;
+    }
+
+    static bool infinite_lb(double lb){
+      return !(lb > -INT_MAX);
+    }
+
+    static bool infinite_ub(double ub){
+      return !(ub < INT_MAX);
+    }
+
+    void add_column(int var_id, double sign, const std::string& name){
+      int k = (int)this->column_sign.size();
+      this->column_sign.push_back(sign);
+      this->var_columns[var_id].push_back(k);
+      this->nonbasic.push_back(SOPVariables(name, this->variables[var_id].get_type(), k, 0, INT_MAX));
     }
 
 protected:
@@ -63,18 +93,16 @@ public:
     SOPModel() {
     }
 
-    // Variables must get ids 0, 1, 2, ... in the order they are created. The
-    // simplex method needs lb >= 0; an upper bound below INT_MAX and a positive
-    // lower bound become rows of the model in create_basis().
+    // Variables must get ids 0, 1, 2, ... in the order they are created.
+    // lb may be negative or -infinity (-INT_MAX or below), ub +infinity (INT_MAX or above).
     SOPVariables create_nonbasic(std::string name, char type, int id, double lb, double ub){
-      if (id != this->num_cols)
+      if (id != this->num_vars)
         throw std::invalid_argument("variable '" + name + "' has id " + std::to_string(id) + ", expected " +
-                                    std::to_string(this->num_cols) + " (ids must follow creation order)");
-      if (!(lb >= 0.0))
-        throw std::invalid_argument("variable '" + name + "' has lower bound " + std::to_string(lb) +
-                                    ", but SOPModel only supports variables with x >= 0");
+                                    std::to_string(this->num_vars) + " (ids must follow creation order)");
       SOPVariables new_var = SOPVariables(name, type, id, lb, ub);
+      this->variables.push_back(new_var);
       this->nonbasic.push_back(new_var);
+      this->num_vars++;
       this->num_cols++;
 
       return new_var;
@@ -112,35 +140,60 @@ public:
     }
 
     // Call once all variables, the objective and the constraints are added.
-    // Adds the bound rows (-x_j <= -lb_j for lb_j > 0, x_j <= ub_j for
-    // ub_j < INT_MAX), builds A = [N | I] and makes the slack variables (ids
-    // num_cols, num_cols + 1, ...) the starting basis.
+    // Writes the variables as nonnegative columns (see the class comment),
+    // builds A = [N | I] with one row per constraint row and per two-sided
+    // bound, and makes the slack variables (ids num_cols, num_cols + 1, ...)
+    // the starting basis.
     void create_basis(){
       if (this->basis_created) return;
       this->basis_created = true;
 
-      for (int j = 0; j < this->num_cols; ++j){
-        SOPVariables var = this->nonbasic[j];
-        if (var.get_lb() > 0.0){
-          this->rows.push_back(Row{{j}, {-1.0}, -var.get_lb()});
-          this->num_rows++;
+      // columns
+      this->nonbasic.clear();
+      this->column_sign.clear();
+      this->var_columns.assign(this->num_vars, std::vector<int>());
+      this->shift.assign(this->num_vars, 0.0);
+      std::vector<int> bounded;  // variables needing the row y <= ub - lb
+      for (int j = 0; j < this->num_vars; ++j){
+        SOPVariables var = this->variables[j];
+        double lb = var.get_lb(), ub = var.get_ub();
+        if (!infinite_lb(lb)){
+          this->shift[j] = lb;
+          add_column(j, 1.0, var.get_var_name());
+          if (!infinite_ub(ub)) bounded.push_back(j);
         }
-        if (var.get_ub() < INT_MAX){
-          this->rows.push_back(Row{{j}, {1.0}, var.get_ub()});
-          this->num_rows++;
+        else if (!infinite_ub(ub)){
+          this->shift[j] = ub;
+          add_column(j, -1.0, var.get_var_name());
+        }
+        else{
+          add_column(j, 1.0, var.get_var_name() + "+");
+          add_column(j, -1.0, var.get_var_name() + "-");
         }
       }
+      this->num_cols = (int)this->column_sign.size();
 
-      int n = this->num_cols, m = this->num_rows;
+      // rows: a^T x <= rhs  becomes  sum_j a_j sum_k sign_k y_k <= rhs - a^T shift
+      int n = this->num_cols;
+      int m = (int)this->rows.size() + (int)bounded.size();
+      this->num_rows = m;
       this->N = SOPMatrix::Zero(m, n);
       this->b = SOPVector(m);
-      for (int i = 0; i < m; ++i){
+      for (std::size_t i = 0; i < this->rows.size(); ++i){
+        double rhs = this->rows[i].rhs;
         for (std::size_t k = 0; k < this->rows[i].ids.size(); ++k){
-          int id = this->rows[i].ids[k];
-          if (id < 0 || id >= n) throw std::invalid_argument("a constraint uses a variable the model does not have");
-          this->N(i, id) += this->rows[i].values[k];
+          int j = this->rows[i].ids[k];
+          if (j < 0 || j >= this->num_vars) throw std::invalid_argument("a constraint uses a variable the model does not have");
+          double a = this->rows[i].values[k];
+          rhs -= a * this->shift[j];
+          for (int col : this->var_columns[j]) this->N(i, col) += a * this->column_sign[col];
         }
-        this->b(i) = this->rows[i].rhs;
+        this->b(i) = rhs;
+      }
+      for (std::size_t r = 0; r < bounded.size(); ++r){
+        int j = bounded[r], i = (int)this->rows.size() + (int)r;
+        this->N(i, this->var_columns[j][0]) = 1.0;
+        this->b(i) = this->variables[j].get_ub() - this->variables[j].get_lb();
       }
       this->B = SOPMatrix::Identity(m, m);
       this->A.resize(m, n + m);
@@ -150,20 +203,30 @@ public:
       for (int i = 0; i < m; ++i)
         this->basic.push_back(SOPVariables("x" + std::to_string(n + i + 1), 'R', n + i, 0, INT_MAX));
 
-      if (this->c.size() < n){  // variables created after the objective cost 0
-        int old_size = this->c.size();
-        this->c.conservativeResize(n);
-        this->c.tail(n - old_size).setZero();
-        this->cost = this->c;
+      // costs per column; variables created after the objective cost 0
+      if (this->var_cost.size() < this->num_vars){
+        int old_size = this->var_cost.size();
+        this->var_cost.conservativeResize(this->num_vars);
+        this->var_cost.tail(this->num_vars - old_size).setZero();
       }
+      this->cost = SOPVector::Zero(n);
+      for (int j = 0; j < this->num_vars; ++j)
+        for (int col : this->var_columns[j]) this->cost(col) = this->column_sign[col] * this->var_cost(j);
+      this->c = this->cost;
     }
 
     int get_num_rows(){
       return this->num_rows;
     }
 
+    // Columns y of the model: after create_basis() one per variable, two for a free one.
     int get_num_cols(){
       return this->num_cols;
+    }
+
+    // Variables x created with create_nonbasic.
+    int get_num_variables(){
+      return this->num_vars;
     }
 
     int get_num_nonbasic(){
@@ -211,17 +274,24 @@ public:
       return this->N;
     }
 
-    // Objective coefficient (minimization form) of the variable with this id; 0 for slacks.
-    double get_cost(int var_id){
-      return var_id < this->cost.size() ? this->cost(var_id) : 0.0;
+    // Objective coefficient (minimization form) of the column with this id; 0 for slacks.
+    double get_cost(int column_id){
+      return column_id < this->cost.size() ? this->cost(column_id) : 0.0;
     }
 
-    // Values of the original variables (by id) in the current basic solution.
+    // Values of the variables x (by id) in the current basic solution
+    // (available after create_basis()).
     std::vector<double> get_solution(){
-      std::vector<double> x(this->num_cols, 0.0);
+      std::vector<double> x(this->num_vars, 0.0);
+      if (!this->basis_created) return x;
+      std::vector<double> y(this->num_cols, 0.0);
       for (int i = 0; i < get_num_basic(); ++i){
         int id = this->basic[i].get_var_id();
-        if (id < this->num_cols) x[id] = this->b(i);
+        if (id < this->num_cols) y[id] = this->b(i);
+      }
+      for (int j = 0; j < this->num_vars; ++j){
+        x[j] = this->shift[j];
+        for (int col : this->var_columns[j]) x[j] += this->column_sign[col] * y[col];
       }
       return x;
     }
@@ -230,7 +300,7 @@ public:
     double get_objective_value(){
       std::vector<double> x = get_solution();
       double value = 0.0;
-      for (int j = 0; j < this->num_cols; ++j) value += get_cost(j) * x[j];
+      for (int j = 0; j < this->num_vars && j < this->var_cost.size(); ++j) value += this->var_cost(j) * x[j];
       return this->maximize ? -value : value;
     }
 

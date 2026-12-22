@@ -333,26 +333,28 @@ static void test_examples_and_builder(){
   CHECK(loaded.get_all_range() == by_hand.get_all_range());
   CHECK(loaded.get_N() == by_hand.get_N());
 
-  // Sparse rows, ranges and bounds become "<=" rows; columns missing from a row are zero.
+  // Sparse rows and ranges become "<=" rows; columns missing from a row are zero.
+  // z >= 1 is written z = 1 + z' (shifting the right-hand sides), x <= 5 adds a row.
   SOPProblem p = SOPReader::parse_lp(
       "Minimize\n obj: x + 2 y + 3 z\nSubject To\n r1: 1 <= x + z <= 4\n r2: y = 2\nBounds\n x <= 5\n z >= 1\nEnd\n");
   SOPModel model;
   SOPModelBuilder::build(p, model);
-  SOPMatrix expected_N(6, 3);
-  expected_N << 1, 0, 1,     // r1_le:  x + z <= 4
-               -1, 0, -1,    // r1_ge: -x - z <= -1
-                0, 1, 0,     // r2_le:  y <= 2
-                0, -1, 0,    // r2_ge: -y <= -2
-                1, 0, 0,     // ub_x:   x <= 5   (bound rows follow variable order)
-                0, 0, -1;    // lb_z:  -z <= -1
-  SOPVector expected_b(6);
-  expected_b << 4, -1, 2, -2, 5, -1;
+  SOPMatrix expected_N(5, 3);
+  expected_N << 1, 0, 1,     // r1:  x + z' <= 4 - 1
+               -1, 0, -1,    // r1: -x - z' <= -1 + 1
+                0, 1, 0,     // r2:  y <= 2
+                0, -1, 0,    // r2: -y <= -2
+                1, 0, 0;     // x <= 5
+  SOPVector expected_b(5);
+  expected_b << 3, 0, 2, -2, 5;
   CHECK(model.get_N() == expected_N);
   CHECK(model.get_rhs() == expected_b);
 
-  SOPModel fresh;
-  CHECK_THROWS(SOPModelBuilder::build(SOPReader::parse_lp("Minimize\n obj: x\nBounds\n x free\nEnd\n"), fresh),
-               "only supports variables with x >= 0");
+  // A free variable becomes two columns, x = x+ - x-.
+  SOPModel free_model;
+  SOPModelBuilder::build(SOPReader::parse_lp("Minimize\n obj: x\nBounds\n x free\nEnd\n"), free_model);
+  CHECK(free_model.get_num_variables() == 1 && free_model.get_num_cols() == 2);
+  CHECK(free_model.get_header()(0) == 1.0 && free_model.get_header()(1) == -1.0);
 }
 
 int main(){
