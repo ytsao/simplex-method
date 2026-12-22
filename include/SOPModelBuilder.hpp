@@ -30,8 +30,9 @@ private:
     }
 
 public:
-    // `model` must be freshly constructed. On return the basis is set up
-    // (create_basis() has been called) and the model is ready to solve.
+    // `model` must be freshly constructed. On return the model is ready to
+    // solve; create_basis() is left to SOPlpSolve::solve (the network simplex
+    // method does not need the dense matrices) or to the caller.
     static void build(const SOPProblem& problem, SOPModel& model){
       std::vector<SOPVariables> vars;
       vars.reserve(problem.variables.size());
@@ -59,8 +60,6 @@ public:
         }
         if (!std::isinf(con.lhs)) model.addGe(expr, con.lhs, con.name);
       }
-
-      model.create_basis();
     }
 };
 

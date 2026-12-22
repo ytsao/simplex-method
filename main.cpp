@@ -6,7 +6,7 @@
 
 // ./simplex problem.mps [algorithm]   (also .lp, .mps.gz, .lp.gz)
 // Reads a problem file and loads its LP relaxation into an SOPModel; with an algorithm number
-// (1 primal, 2 dual simplex, as in SOPlpSolve::solve) it also runs the solver on it.
+// (1 primal, 2 dual, 3 network simplex, as in SOPlpSolve::solve) it also runs the solver on it.
 static int solve_file(const std::string& path, int algorithm) {
     SOPProblem problem;
     try {
@@ -26,13 +26,14 @@ static int solve_file(const std::string& path, int algorithm) {
         std::cerr << "error: " << e.what() << std::endl;
         return 1;
     }
-    std::cout << "model: " << model.get_num_rows() << " rows x " << model.get_num_cols() << " columns" << std::endl;
+    std::cout << "model: " << model.get_num_constraints() << " constraints, " << model.get_num_variables() << " variables" << std::endl;
 
     if (algorithm == 0) return 0;
 
     SOPlpSolve lpsolver;
     SOPStatus status = lpsolver.solve(model, algorithm);
     std::cout << "status: " << sop_status_name(status) << " after " << lpsolver.get_iterations() << " iterations" << std::endl;
+    if (!lpsolver.get_message().empty()) std::cout << "reason: " << lpsolver.get_message() << std::endl;
     if (status != SOPStatus::Optimal) return 2;
     std::cout << "objective: " << std::setprecision(10) << model.get_objective_value() + problem.objective_offset << std::endl;
     return 0;

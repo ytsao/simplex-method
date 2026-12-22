@@ -5,7 +5,7 @@ For implementing issue, I used C++ with Eigen Library to do complicate linear al
 
 The ultimate goal is to build a geneal MIP Solver.
 
-In current version, only include "primal simplex method" & "dual simplex method"
+In current version, only include "primal simplex method", "dual simplex method" and "network simplex method"
 During the developing, I am still studying some classical textbook to strengthen my professional knowledge about discrete & combinatorial opitmization.
 
 ## Dependency
@@ -45,12 +45,30 @@ SOPModel model;
 SOPModelBuilder::build(problem, model);  // LP relaxation; variables may have any bounds (free, negative, ...)
 ```
 `SOPProblem` keeps the whole problem (bounds, ranges, integrality, objective constant) in sparse form.
-`SOPModelBuilder` turns it into the dense `SOPModel` the simplex code uses, so it suits small instances.
+`SOPModelBuilder` turns it into an `SOPModel`. The primal and dual simplex code builds dense matrices from it, so it suits small instances;
+the network simplex method does not, and handles large minimum-cost flow problems.
 Quadratic terms, SOS, semi-continuous variables and indicator constraints are rejected with an error.
 
 From the command line:
 ```cmd
 ./simplex problem.mps       # read the file and print its size
-./simplex problem.mps 2     # ... and run the solver on it (1: primal, 2: dual simplex)
-ctest                       # run the parser tests (in the build directory)
+./simplex problem.mps 2     # ... and run the solver on it (1: primal, 2: dual, 3: network simplex)
+ctest                       # run the tests (in the build directory)
 ```
+
+## Network simplex method
+`include/SOPNetwork.hpp` solves minimum-cost flow problems: build an `SOPNetwork` (nodes with supplies,
+arcs with cost and bounds, which may be negative or infinite) and call `SOPNetworkSimplex::solve`.
+```cpp
+SOPNetwork net;
+int s = net.add_node(10), t = net.add_node(-10);  // supply 10 at s, demand 10 at t
+int a = net.add_arc(s, t, 2.0, 0, 6);             // cost 2, flow in [0, 6]
+net.add_arc(s, t, 5.0);                           // cost 5, flow in [0, inf)
+SOPNetworkSimplex solver;
+if (solver.solve(net) == SOPStatus::Optimal)
+  std::cout << solver.get_flow(a) << " " << solver.get_objective_value() << std::endl;  // 6 32
+```
+`SOPlpSolve::solve(model, 3)` (or `./simplex problem.lp 3`) recognizes an LP whose constraint matrix is a
+network matrix once rows and columns are scaled (every variable in at most two constraints, with coefficients
+that can be made +k and -k), solves it as a flow problem and writes the solution back to the model.
+Otherwise it returns `SOPStatus::NotNetwork` and `get_message()` says why.

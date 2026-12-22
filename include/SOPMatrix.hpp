@@ -37,23 +37,23 @@ public:
       this->ub = _ub;
     }
 
-    std::string get_var_name(){
+    std::string get_var_name() const {
       return this->name;
     }
 
-    int get_var_id(){
+    int get_var_id() const {
       return this->id;
     }
 
-    char get_type(){
+    char get_type() const {
       return this->type;
     }
 
-    double get_lb(){
+    double get_lb() const {
       return this->lb;
     }
 
-    double get_ub(){
+    double get_ub() const {
       return this->ub;
     }
 };
@@ -82,23 +82,23 @@ public:
       }
     }
 
-    int getSize(){
+    int getSize() const {
       return this->vars.size();
     }
 
-    double get_coef(const int position){
+    double get_coef(const int position) const {
       return this->coef.coeff(position);
     }
 
-    SOPVector get_all_coef(){
+    SOPVector get_all_coef() const {
       return this->coef;
     }
 
-    SOPVariables get_var(const int position){
+    SOPVariables get_var(const int position) const {
       return this->vars[position];
     }
 
-    std::vector<SOPVariables> get_all_vars(){
+    std::vector<SOPVariables> get_all_vars() const {
       return this->vars;
     }
 
@@ -134,16 +134,16 @@ public:
       this->con_name = _con_name;
     }
 
-    double get_rhs(){
+    double get_rhs() const {
       return this->rhs;
     }
 
     // 'L' (<=), 'G' (>=) or 'E' (=)
-    char get_direction(){
+    char get_direction() const {
       return this->direction;
     }
 
-    std::string get_name(){
+    std::string get_name() const {
       return this->con_name;
     }
 };

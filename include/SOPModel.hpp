@@ -43,6 +43,8 @@ private:
     int eta_index = -1;     // column of eta that differs from the identity
     SOPVector cost;         // per column: objective coefficient, as minimized
     bool maximize = false;  // the objective was given to addMax: report its value negated
+    std::vector<double> solution;  // set by set_solution (network simplex); overrides the basis
+    bool has_solution = false;
 
     // Adds the row  sign * con <= sign * rhs.
     void add_row(SOPExpression& con, double sign, double rhs){
@@ -139,7 +141,8 @@ public:
       return record(con, rhs, 'E', con_name);
     }
 
-    // Call once all variables, the objective and the constraints are added.
+    // Call once all variables, the objective and the constraints are added
+    // (SOPlpSolve::solve calls it for the primal and dual simplex method).
     // Writes the variables as nonnegative columns (see the class comment),
     // builds A = [N | I] with one row per constraint row and per two-sided
     // bound, and makes the slack variables (ids num_cols, num_cols + 1, ...)
@@ -229,6 +232,43 @@ public:
       return this->num_vars;
     }
 
+    // Constraints as given to addLe/addGe/addEq, in order.
+    const std::vector<SOPRange>& get_constraints() const {
+      return this->cons;
+    }
+
+    int get_num_constraints() const {
+      return (int)this->cons.size();
+    }
+
+    // The variable with this id, with the bounds it was created with.
+    SOPVariables get_variable(int id) const {
+      return this->variables.at(id);
+    }
+
+    // Objective coefficient of variable id in minimization form (negated for addMax).
+    double get_var_cost(int id) const {
+      return id < this->var_cost.size() ? this->var_cost(id) : 0.0;
+    }
+
+    bool is_maximize() const {
+      return this->maximize;
+    }
+
+    // Stores values of the variables (by id) found without the basis, as the
+    // network simplex method does; get_solution() returns them from then on.
+    void set_solution(const std::vector<double>& x){
+      if ((int)x.size() != this->num_vars) throw std::invalid_argument("set_solution needs one value per variable");
+      this->solution = x;
+      this->has_solution = true;
+    }
+
+    // Back to reading the solution from the basis.
+    void clear_solution(){
+      this->solution.clear();
+      this->has_solution = false;
+    }
+
     int get_num_nonbasic(){
       return this->nonbasic.size();
     }
@@ -279,9 +319,10 @@ public:
       return column_id < this->cost.size() ? this->cost(column_id) : 0.0;
     }
 
-    // Values of the variables x (by id) in the current basic solution
-    // (available after create_basis()).
+    // Values of the variables x (by id): those given to set_solution, else
+    // those of the current basic solution (available after create_basis()).
     std::vector<double> get_solution(){
+      if (this->has_solution) return this->solution;
       std::vector<double> x(this->num_vars, 0.0);
       if (!this->basis_created) return x;
       std::vector<double> y(this->num_cols, 0.0);
@@ -300,7 +341,7 @@ public:
     double get_objective_value(){
       std::vector<double> x = get_solution();
       double value = 0.0;
-      for (int j = 0; j < this->num_vars && j < this->var_cost.size(); ++j) value += this->var_cost(j) * x[j];
+      for (int j = 0; j < this->num_vars; ++j) value += get_var_cost(j) * x[j];
       return this->maximize ? -value : value;
     }
 

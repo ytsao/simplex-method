@@ -36,3 +36,7 @@ add_test(NAME simplex COMMAND test_simplex)
 add_executable(test_model tests/test_model.cpp)
 target_link_libraries(test_model PRIVATE sop)
 add_test(NAME model COMMAND test_model)
+
+add_executable(test_network tests/test_network.cpp)
+target_link_libraries(test_network PRIVATE sop)
+add_test(NAME network COMMAND test_network)

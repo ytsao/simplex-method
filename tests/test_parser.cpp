@@ -327,6 +327,7 @@ static void test_examples_and_builder(){
 
   SOPModel loaded;
   SOPModelBuilder::build(from_lp, loaded);
+  loaded.create_basis();
   CHECK(loaded.get_num_rows() == 3 && loaded.get_num_cols() == 2);
   CHECK(loaded.get_header() == by_hand.get_header());
   CHECK(loaded.get_rhs() == by_hand.get_rhs());
@@ -339,6 +340,7 @@ static void test_examples_and_builder(){
       "Minimize\n obj: x + 2 y + 3 z\nSubject To\n r1: 1 <= x + z <= 4\n r2: y = 2\nBounds\n x <= 5\n z >= 1\nEnd\n");
   SOPModel model;
   SOPModelBuilder::build(p, model);
+  model.create_basis();
   SOPMatrix expected_N(5, 3);
   expected_N << 1, 0, 1,     // r1:  x + z' <= 4 - 1
                -1, 0, -1,    // r1: -x - z' <= -1 + 1
@@ -353,6 +355,7 @@ static void test_examples_and_builder(){
   // A free variable becomes two columns, x = x+ - x-.
   SOPModel free_model;
   SOPModelBuilder::build(SOPReader::parse_lp("Minimize\n obj: x\nBounds\n x free\nEnd\n"), free_model);
+  free_model.create_basis();
   CHECK(free_model.get_num_variables() == 1 && free_model.get_num_cols() == 2);
   CHECK(free_model.get_header()(0) == 1.0 && free_model.get_header()(1) == -1.0);
 }

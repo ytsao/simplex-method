@@ -3,20 +3,8 @@
 
 #include "SOPMatrix.hpp"
 #include "SOPModel.hpp"
-
-// Outcome of SOPlpSolve::solve.
-enum class SOPStatus { Optimal, Infeasible, Unbounded, IterationLimit, NotImplemented };
-
-inline const char* sop_status_name(SOPStatus status){
-  switch (status){
-    case SOPStatus::Optimal: return "optimal";
-    case SOPStatus::Infeasible: return "infeasible";
-    case SOPStatus::Unbounded: return "unbounded";
-    case SOPStatus::IterationLimit: return "iteration limit reached";
-    case SOPStatus::NotImplemented: return "not implemented";
-  }
-  return "unknown";
-}
+#include "SOPNetwork.hpp"
+#include "SOPStatus.hpp"
 
 // Revised primal and dual simplex method (Vanderbei, "Linear Programming:
 // Foundations and Extensions", ch. 6) for  min c^T x,  A x <= b,  x >= 0
@@ -35,6 +23,10 @@ inline const char* sop_status_name(SOPStatus status){
 //   reduced costs are restored and primal simplex finishes (Phase 2).
 // solve(model, 2): dual simplex if the starting basis is dual feasible,
 //   otherwise the same two phases as above.
+// solve(model, 3): network simplex (SOPNetwork.hpp) if the model is a
+//   minimum-cost flow problem in disguise (see SOPModelNetwork), otherwise
+//   SOPStatus::NotNetwork with the reason in get_message(). The solution goes
+//   to model.set_solution(); no basis is built.
 //
 // Entering/leaving variables are chosen by the most negative entry (Dantzig's
 // rule). After `bland_after` (default 50) consecutive pivots that do not move,
@@ -48,6 +40,7 @@ private:
     size_t iterations = 0;
     size_t max_iterations = 100000;
     int bland_after = 50;
+    std::string message;
 
     static bool nonnegative(const SOPVector& v){
       for (int k = 0; k < v.size(); ++k)
@@ -138,12 +131,16 @@ public:
     SOPlpSolve() {
     }
 
-    // algorithm: 1 primal simplex, 2 dual simplex (3 network simplex and
-    // 4 barrier method are not implemented). The model holds the final basis.
+    // algorithm: 1 primal simplex, 2 dual simplex, 3 network simplex (4 barrier
+    // method is not implemented). For 1 and 2 the model holds the final basis.
     SOPStatus solve(SOPModel& model, int algorithm){
       this->iterations = 0;
+      this->message.clear();
+      model.clear_solution();
       if (algorithm == 3) return network_simplex(model);
       if (algorithm == 4) return barrier_method(model);
+
+      model.create_basis();
 
       if (algorithm == 2 && nonnegative(model.get_header())) return dual_simplex(model);
       if (!nonnegative(model.get_rhs())){
@@ -151,6 +148,12 @@ public:
         if (status != SOPStatus::Optimal) return status;
       }
       return primal_simplex(model);
+    }
+
+    // Why the last solve stopped short of a solution, when there is more to say
+    // than the status (e.g. why the model is not a network problem).
+    const std::string& get_message() const {
+      return this->message;
     }
 
     size_t get_iterations() const {
@@ -237,7 +240,21 @@ public:
     }
 
     SOPStatus network_simplex(SOPModel& model) {
-        return SOPStatus::NotImplemented;
+        SOPModelNetwork extraction;
+        if (!extraction.extract(model)){
+            this->message = extraction.get_message();
+            return SOPStatus::NotNetwork;
+        }
+        if (extraction.is_infeasible()){
+            this->message = extraction.get_message();
+            return SOPStatus::Infeasible;
+        }
+        SOPNetworkSimplex solver;
+        solver.set_iteration_limit(this->max_iterations);
+        SOPStatus status = solver.solve(extraction.get_network());
+        this->iterations = solver.get_iterations();
+        if (status == SOPStatus::Optimal) model.set_solution(extraction.solution(solver.get_flows()));
+        return status;
     }
 
     SOPStatus barrier_method(SOPModel& model) {
