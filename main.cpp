@@ -6,7 +6,7 @@
 
 // ./simplex problem.mps [algorithm]   (also .lp, .mps.gz, .lp.gz)
 // Reads a problem file and loads its LP relaxation into an SOPModel; with an algorithm number
-// (1 primal, 2 dual, 3 network simplex, as in SOPlpSolve::solve) it also runs the solver on it.
+// (1 primal, 2 dual, 3 network simplex, 4 barrier, as in SOPlpSolve::solve) it also runs the solver on it.
 static int solve_file(const std::string& path, int algorithm) {
     SOPProblem problem;
     try {
@@ -31,6 +31,7 @@ static int solve_file(const std::string& path, int algorithm) {
     if (algorithm == 0) return 0;
 
     SOPlpSolve lpsolver;
+    if (algorithm == 4) lpsolver.set_log(&std::cout);
     SOPStatus status = lpsolver.solve(model, algorithm);
     std::cout << "status: " << sop_status_name(status) << " after " << lpsolver.get_iterations() << " iterations" << std::endl;
     if (!lpsolver.get_message().empty()) std::cout << "reason: " << lpsolver.get_message() << std::endl;

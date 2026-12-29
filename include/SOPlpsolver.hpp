@@ -3,6 +3,7 @@
 
 #include "SOPMatrix.hpp"
 #include "SOPModel.hpp"
+#include "SOPBarrier.hpp"
 #include "SOPNetwork.hpp"
 #include "SOPStatus.hpp"
 
@@ -27,6 +28,10 @@
 //   minimum-cost flow problem in disguise (see SOPModelNetwork), otherwise
 //   SOPStatus::NotNetwork with the reason in get_message(). The solution goes
 //   to model.set_solution(); no basis is built.
+// solve(model, 4): barrier (primal-dual interior point) method, SOPBarrier.hpp.
+//   Works on a sparse copy of the model, so it suits large LPs; the solution
+//   (inside the optimal face, not necessarily a vertex) goes to
+//   model.set_solution(); no basis is built.
 //
 // Entering/leaving variables are chosen by the most negative entry (Dantzig's
 // rule). After `bland_after` (default 50) consecutive pivots that do not move,
@@ -41,6 +46,7 @@ private:
     size_t max_iterations = 100000;
     int bland_after = 50;
     std::string message;
+    std::ostream* log = nullptr;
 
     static bool nonnegative(const SOPVector& v){
       for (int k = 0; k < v.size(); ++k)
@@ -131,8 +137,8 @@ public:
     SOPlpSolve() {
     }
 
-    // algorithm: 1 primal simplex, 2 dual simplex, 3 network simplex (4 barrier
-    // method is not implemented). For 1 and 2 the model holds the final basis.
+    // algorithm: 1 primal simplex, 2 dual simplex, 3 network simplex, 4 barrier
+    // method. For 1 and 2 the model holds the final basis.
     SOPStatus solve(SOPModel& model, int algorithm){
       this->iterations = 0;
       this->message.clear();
@@ -162,6 +168,11 @@ public:
 
     void set_iteration_limit(size_t limit){
       this->max_iterations = limit;
+    }
+
+    // Progress output (one line per barrier iteration) goes to `out`; nullptr: none.
+    void set_log(std::ostream* out){
+      this->log = out;
     }
 
     // Number of consecutive degenerate pivots after which Bland's rule is used (0: always).
@@ -257,8 +268,15 @@ public:
         return status;
     }
 
+    // At most 300 iterations, or the iteration limit if it is lower.
     SOPStatus barrier_method(SOPModel& model) {
-        return SOPStatus::NotImplemented;
+        SOPBarrier barrier;
+        barrier.set_iteration_limit(std::min<size_t>(this->max_iterations, 300));
+        barrier.set_log(this->log);
+        SOPStatus status = barrier.solve(model);
+        this->iterations = barrier.get_iterations();
+        this->message = barrier.get_message();
+        return status;
     }
 };
 

@@ -5,7 +5,7 @@ For implementing issue, I used C++ with Eigen Library to do complicate linear al
 
 The ultimate goal is to build a geneal MIP Solver.
 
-In current version, only include "primal simplex method", "dual simplex method" and "network simplex method"
+In current version, only include "primal simplex method", "dual simplex method", "network simplex method" and "barrier (interior point) method"
 During the developing, I am still studying some classical textbook to strengthen my professional knowledge about discrete & combinatorial opitmization.
 
 ## Dependency
@@ -46,13 +46,13 @@ SOPModelBuilder::build(problem, model);  // LP relaxation; variables may have an
 ```
 `SOPProblem` keeps the whole problem (bounds, ranges, integrality, objective constant) in sparse form.
 `SOPModelBuilder` turns it into an `SOPModel`. The primal and dual simplex code builds dense matrices from it, so it suits small instances;
-the network simplex method does not, and handles large minimum-cost flow problems.
+the network simplex method and the barrier method do not, and handle large problems.
 Quadratic terms, SOS, semi-continuous variables and indicator constraints are rejected with an error.
 
 From the command line:
 ```cmd
 ./simplex problem.mps       # read the file and print its size
-./simplex problem.mps 2     # ... and run the solver on it (1: primal, 2: dual, 3: network simplex)
+./simplex problem.mps 2     # ... and run the solver on it (1: primal, 2: dual, 3: network simplex, 4: barrier)
 ctest                       # run the tests (in the build directory)
 ```
 
@@ -72,3 +72,12 @@ if (solver.solve(net) == SOPStatus::Optimal)
 network matrix once rows and columns are scaled (every variable in at most two constraints, with coefficients
 that can be made +k and -k), solves it as a flow problem and writes the solution back to the model.
 Otherwise it returns `SOPStatus::NotNetwork` and `get_message()` says why.
+
+## Barrier (interior point) method
+`include/SOPBarrier.hpp`, used by `SOPlpSolve::solve(model, 4)` (or `./simplex problem.mps 4`, which also
+prints one line per iteration), is a primal-dual interior point method: Mehrotra's predictor-corrector on the
+homogeneous self-dual embedding, so infeasible and unbounded problems are recognized from certificates rather
+than guessed. It works on a sparse copy of the model (Eigen's sparse LDL^T on the normal equations, with
+scaling, regularization and iterative refinement), so it handles LPs far beyond what the dense simplex code
+can. The result is accurate to a relative 1e-8 (`SOPBarrier::set_tolerance`) and lies inside the optimal face:
+it is not necessarily a vertex, since there is no crossover. Integrality is ignored, as everywhere else.
