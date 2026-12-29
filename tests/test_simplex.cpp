@@ -153,6 +153,88 @@ static void test_hand_built_model(){
   CHECK(near(model.get_objective_value(), -2.4));
 }
 
+// Badly scaled LPs (coefficients from 0.001 to 9000). On the first one the
+// basis turns singular after 16 pivots (a pivot on an element that is 0 in
+// exact arithmetic): the basis is repaired and the solve goes on to the
+// right answer, unbounded (without the repair it stops with NumericalTrouble).
+static void test_badly_scaled(){
+  const char* singular =
+      "Minimize\n obj: 2 x0 - 1 x1 + 6 x2 + 5 x3 + 7 x4 - 2 x5 + 7 x6 + 6 x7 + 2 x8 + 3 x9 - 9 x10 + 6 x11 + 9 x12\n"
+      "Subject To\n"
+      " r0: -200 x1 - 80 x4 + 8 x5 - 500 x10 >= 8\n"
+      " r1: 20 x0 - 20 x2 + 0.8 x3 - 300 x7 - 8000 x9 + 9000 x10 - 0.02 x12 >= 4\n"
+      " r2: -7000 x0 - 3 x1 - 0.006 x2 + 2000 x3 - 0.08 x5 + 0.002 x8 + 200 x9 >= -7\n"
+      " r3: 5 x1 - 8 x2 + 6000 x3 - 30 x4 - 0.005 x6 - 0.003 x7 + 0.7 x8 - 0.01 x9 - 0.02 x11 - 3 x12 >= 4\n"
+      " r4: -500 x0 - 4 x6 - 3000 x7 - 900 x11 + 0.07 x12 = -2\n"
+      " r5: 0.5 x2 - 0.003 x3 + 6000 x5 - 0.2 x7 + 4 x10 + 6000 x11 >= 20\n"
+      " r6: -1 x3 + 1 x4 - 2 x5 + 5000 x7 + 0.001 x8 - 0.01 x9 - 800 x10 <= -2\n"
+      " r7: 800 x0 - 0.3 x1 + 4000 x6 - 90 x7 - 0.009 x9 - 5000 x11 + 9 x12 <= -10\n"
+      " r8: -7000 x0 + 9 x1 - 200 x2 - 4000 x4 - 0.09 x5 + 2 x7 + 1000 x8 + 0.5 x10 + 5 x12 >= 18\n"
+      "End\n";
+  const char* optimal =  // optimum from SCIP
+      "Maximize\n obj: -4 x0 - 7 x1 + 0 x2 - 9 x3 - 5 x4 - 3 x5 + 0 x6 + 6 x7 + 8 x8 - 7 x9 - 2 x10 + 1 x11\n"
+      "Subject To\n"
+      " r0: 0.07 x0 - 7000 x2 + 60 x4 + 0.09 x6 + 10 x7 - 0.03 x9 - 60 x11 = -10\n"
+      " r1: 5 x0 + 0.002 x1 - 0.02 x4 - 2000 x7 - 0.03 x9 + 0.8 x10 - 0.3 x11 = -1\n"
+      " r2: -0.08 x3 + 0.09 x4 - 0.5 x8 - 0.02 x10 + 900 x11 = -18\n"
+      " r3: -3000 x0 + 0.001 x1 - 0.005 x2 - 0.006 x6 - 0.4 x7 - 20 x8 + 0.9 x10 = 17\n"
+      "End\n";
+  for (int algorithm : {1, 2}){
+    CHECK(solve_lp(singular, algorithm).status == SOPStatus::Unbounded);
+    Result r = solve_lp(optimal, algorithm);
+    CHECK(r.status == SOPStatus::Optimal);
+    CHECK(std::fabs(r.objective - (-716.8396222194689)) <= 1e-7 * 716.84);
+  }
+}
+
+// Refactoring B^{-1} after every pivot (instead of every max(100, rows/4))
+// must not change the answers.
+static void test_refactor_every_pivot(){
+  const char* lps[] = {
+      kExample,
+      "Maximize\n obj: 3 x1 + 2 x2\nSubject To\n c1: x1 + x2 <= 4\n c2: x1 + 3 x2 <= 6\n c3: x1 <= 3\nEnd\n",
+      "Minimize\n obj: x1 + x2\nSubject To\n c1: x1 + x2 >= 2\n c2: x1 - x2 = 0\nEnd\n",
+  };
+  for (const char* lp : lps)
+    for (int algorithm : {1, 2}){
+      Result usual = solve_lp(lp, algorithm);
+      SOPModel model;
+      SOPModelBuilder::build(SOPReader::parse_lp(lp), model);
+      SOPlpSolve solver;
+      solver.set_refactor_every(1);
+      CHECK(solver.solve(model, algorithm) == usual.status);
+      CHECK(near(model.get_objective_value(), usual.objective));
+      CHECK(solver.get_refactorizations() >= solver.get_iterations());
+    }
+}
+
+// A singular starting basis (x1 and x2 basic, with parallel columns) is
+// repaired: one of them is swapped for a slack.
+static void test_basis_repair(){
+  const char* lp = "Maximize\n obj: x1 + x2\nSubject To\n c1: x1 + x2 <= 4\n c2: 2 x1 + 2 x2 <= 8\nEnd\n";
+  auto singular_basis = [&](SOPModel& model){
+    SOPModelBuilder::build(SOPReader::parse_lp(lp), model);
+    model.create_basis();
+    for (int i = 0; i < 2; ++i){  // swap slack i and x_(i+1)
+      SOPVariables slack = model.get_basic(i), x = model.get_nonbasic(i);
+      model.set_basic(i, x);
+      model.set_nonbasic(i, slack);
+    }
+  };
+  SOPModel model;
+  singular_basis(model);
+  CHECK(!model.refactor());
+  CHECK(model.repair_basis() == 1);
+  CHECK(model.refactor());
+
+  // and solve() does the same when it is given a singular basis
+  SOPModel model2;
+  singular_basis(model2);
+  SOPlpSolve solver;
+  CHECK(solver.solve(model2, 1) == SOPStatus::Optimal);
+  CHECK(near(model2.get_objective_value(), 4.0));
+}
+
 int main(){
   test_example();
   test_primal_feasible_start();
@@ -162,6 +244,9 @@ int main(){
   test_bland_rule();
   test_iteration_limit();
   test_hand_built_model();
+  test_badly_scaled();
+  test_refactor_every_pivot();
+  test_basis_repair();
 
   std::cout << checks - failures << "/" << checks << " checks passed" << std::endl;
   return failures == 0 ? 0 : 1;
