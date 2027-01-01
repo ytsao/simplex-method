@@ -35,12 +35,14 @@ private:
     std::vector<Row> rows;  // collected by addLe/addGe/addEq, turned into matrices by create_basis
     bool basis_created = false;
     SOPVector b;
+    SOPVector b0;           // right-hand sides of the rows (after the shifts), for refactor()
     SOPVector c;
     SOPMatrix A;
     SOPMatrix N;
     SOPMatrix B;
     SOPMatrix eta;
     int eta_index = -1;     // column of eta that differs from the identity
+    double basis_rcond = 1.0;
     SOPVector cost;         // per column: objective coefficient, as minimized
     bool maximize = false;  // the objective was given to addMax: report its value negated
     std::vector<double> solution;  // set by set_solution (network simplex); overrides the basis
@@ -198,6 +200,7 @@ public:
         this->N(i, this->var_columns[j][0]) = 1.0;
         this->b(i) = this->variables[j].get_ub() - this->variables[j].get_lb();
       }
+      this->b0 = this->b;
       this->B = SOPMatrix::Identity(m, m);
       this->A.resize(m, n + m);
       this->A << this->N, this->B;
@@ -216,6 +219,13 @@ public:
       for (int j = 0; j < this->num_vars; ++j)
         for (int col : this->var_columns[j]) this->cost(col) = this->column_sign[col] * this->var_cost(j);
       this->c = this->cost;
+    }
+
+    // Back to the starting basis (all slacks basic), as right after create_basis().
+    void reset_basis(){
+      this->basis_created = false;
+      create_basis();
+      this->basis_rcond = 1.0;
     }
 
     int get_num_rows(){
@@ -380,6 +390,85 @@ public:
         }
         this->eta(i, leaving_index) = value;
       }
+    }
+
+    // Recomputes B^{-1} from scratch: an LU factorization (partial pivoting)
+    // of the basic variables' columns of A, instead of the product of all eta
+    // updates since the start, whose rounding errors pile up. Also resets
+    // x_B = B^{-1} b from the original right-hand sides and N from A.
+    // Returns false (changing nothing) if B is singular (a zero pivot in the
+    // LU factors, or an inverse that is not finite). A small condition number
+    // estimate alone is no reason: unscaled data make it small even when B is
+    // well-conditioned after scaling its rows.
+    bool refactor(){
+      int m = this->num_rows;
+      if (m == 0) return true;
+      bool slack_basis = true;  // B = I, as at the start: nothing to factor
+      for (int i = 0; i < m && slack_basis; ++i) slack_basis = this->basic[i].get_var_id() == this->num_cols + i;
+      if (slack_basis){
+        this->B = SOPMatrix::Identity(m, m);
+        this->b = this->b0;
+        for (int j = 0; j < (int)this->nonbasic.size(); ++j) this->N.col(j) = this->A.col(this->nonbasic[j].get_var_id());
+        this->basis_rcond = 1.0;
+        return true;
+      }
+      SOPMatrix basis(m, m);
+      for (int i = 0; i < m; ++i) basis.col(i) = this->A.col(this->basic[i].get_var_id());
+      Eigen::PartialPivLU<SOPMatrix> lu(basis);
+      if ((lu.matrixLU().diagonal().array() == 0.0).any()) return false;
+      SOPMatrix inverse = lu.inverse();
+      SOPVector values = lu.solve(this->b0);
+      if (!inverse.allFinite() || !values.allFinite()) return false;
+      double rcond = lu.rcond();
+      this->B = inverse;
+      this->b = values;
+      for (int j = 0; j < (int)this->nonbasic.size(); ++j) this->N.col(j) = this->A.col(this->nonbasic[j].get_var_id());
+      this->basis_rcond = rcond;
+      return true;
+    }
+
+    // Basis repair after refactor() found B singular: keeps a largest set of
+    // linearly independent basic columns (in basis order, each tested against
+    // the ones kept before it by twice-applied Gram-Schmidt with a relative
+    // tolerance) and replaces each dependent one by the slack of a row they
+    // leave uncovered, which then becomes basic in its place. Call refactor()
+    // afterwards. Returns the number of columns replaced (0: none was found
+    // dependent).
+    int repair_basis(double tol = 1e-9){
+      int m = this->num_rows, n = this->num_cols;
+      SOPMatrix kept(m, m);  // orthonormal basis of the span of the columns kept so far
+      int rank = 0;
+      auto independent = [&](SOPVector v){
+        double norm = v.norm();
+        if (norm == 0.0 || !std::isfinite(norm)) return false;
+        v /= norm;
+        for (int pass = 0; pass < 2; ++pass)
+          for (int k = 0; k < rank; ++k) v -= kept.col(k).dot(v) * kept.col(k);
+        double rest = v.norm();
+        if (rest <= tol) return false;
+        kept.col(rank++) = v / rest;
+        return true;
+      };
+      std::vector<int> dependent;  // basic positions
+      for (int i = 0; i < m; ++i)
+        if (!independent(this->A.col(this->basic[i].get_var_id()))) dependent.push_back(i);
+      std::size_t next = 0;
+      for (int j = 0; j < (int)this->nonbasic.size() && next < dependent.size(); ++j){
+        int id = this->nonbasic[j].get_var_id();
+        if (id < n || !independent(this->A.col(id))) continue;  // a slack is the unit column e_(id-n)
+        std::swap(this->basic[dependent[next++]], this->nonbasic[j]);
+      }
+      return (int)next;
+    }
+
+    // Right-hand sides b of the rows  A y <= b  (after the shifts of create_basis()).
+    const SOPVector& get_original_rhs() const {
+      return this->b0;
+    }
+
+    // Estimated reciprocal condition number of B at the last refactor() (1 for the slack basis).
+    double get_basis_rcond() const {
+      return this->basis_rcond;
     }
 
     // B^{-1} <- eta * B^{-1}. eta is the identity except in column r, so the
